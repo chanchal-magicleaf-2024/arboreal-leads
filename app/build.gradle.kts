@@ -11,8 +11,8 @@ android {
         applicationId = "com.arborealbio.leads.scan"
         minSdk = 23
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3-scan-test"
+        versionCode = 4
+        versionName = "0.4-scan-test"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
     compileOptions {

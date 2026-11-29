@@ -20,5 +20,22 @@ fun main() {
     eq(r["name"], "राम कुमार"); eq(r["designation"], "प्रबंधक"); eq(r["phone"], "9876543210")
     r = card("GSTIN 09ABCDE1234F1Z5" to 12, "PIN 226001" to 12)
     eq(r["phone"], ""); eq(r["name"], ""); eq(r["email"], "")
+    // Invented cards that reproduce layouts which failed on a phone.
+    r = card("Asha Verma" to 24, "Bright-O-Print India" to 50, "Manufacturing & Suppliers of:" to 16,
+        "Specialist in Plastic Cards" to 16, "E-Mail.: asha _verma99@mail.example" to 16)
+    eq(r["name"], "Asha Verma"); eq(r["company"], "Bright-O-Print India"); eq(r["designation"], "")
+    eq(r["email"], "asha_verma99@mail.example")
+    eq(card("verma @mail.example" to 12)["email"], "verma@mail.example")
+    eq(card("_verma99@mail.example" to 12)["email"], "")
+    r = card("Mob. : 0000000000" to 20, "कृपया एक बार" to 14, "रमेश कटरिंग" to 60)
+    eq(r["name"], ""); eq(r["company"], "रमेश कटरिंग"); eq(r["phone"], "")
+    r = card("प्रो.- मोहन लाल" to 24, "श्री मोहन ट्रेडर्स" to 50)
+    eq(r["name"], "मोहन लाल"); eq(r["company"], "श्री मोहन ट्रेडर्स")
+    r = card("Suresh Rana" to 20, "Proprietor" to 18, "ABC CARE CENTRE" to 44)
+    eq(r["name"], "Suresh Rana"); eq(r["company"], "ABC CARE CENTRE"); eq(r["designation"], "Proprietor")
+    r = card("Sharma Sweets" to 60, "Mfg. All kinds of sweets" to 20, "Order Booking" to 18)
+    eq(r["company"], "Sharma Sweets"); eq(r["name"], "")
+    r = card("Mira Traders Visiting Card Business Card Design File" to 20)
+    eq(r["company"], "")
     println("All $n card checks passed")
 }

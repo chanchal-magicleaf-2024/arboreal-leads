@@ -16,8 +16,9 @@ object CardParser {
     private val COMPANY = Regex(
         "(?i)(\\b(pvt|private|ltd|limited|llp|inc|corp|corporation|company|industries|enterprises?|" +
             "foods?|labs?|laboratories|pharma|pharmaceuticals?|nutraceuticals?|nutrition|ingredients|" +
-            "exports?|traders?|agro|organics?|biotech|solutions|technologies|healthcare|wellness|group)\\b" +
-            "|प्राइवेट|लिमिटेड|उद्योग|एंटरप्राइज|ट्रेडर्स)"
+            "exports?|traders?|agro|organics?|biotech|solutions|technologies|healthcare|wellness|group|sweets|" +
+            "movers|constructions?|centre|center|caterers|catering|printers|print|stores?|mart|agency|studios?|india)\\b" +
+            "|प्राइवेट|लिमिटेड|उद्योग|एंटरप्राइज|ट्रेडर्स|कंस्ट्रक्शन|कैटरिंग|कटरिंग|स्वीट्स)"
     )
     private val DESIGNATION = Regex(
         "(?i)(\\b(manager|director|founder|co-founder|ceo|coo|cto|cfo|cmo|md|president|vp|head|lead|" +
@@ -30,6 +31,14 @@ object CardParser {
             "colony|near|opp|district|dist|india|mumbai|delhi|lucknow|pune|bengaluru|bangalore|" +
             "hyderabad|chennai|kolkata|ahmedabad|noida|gurugram|gurgaon)\\b|मार्ग|नगर|रोड)"
     )
+    // Lines describing products or services are not a company, job title or name.
+    private val DESCRIPTION = Regex(
+        "(?i)(specialist in|manufactur|\\bmfg\\b|suppliers? of|deal(er)?s? in|all (kinds?|types?|work)|available|" +
+            "booking|visiting card|business card)"
+    )
+    // "Pro." before a name means proprietor on many Hindi cards.
+    private val PROPRIETOR_PREFIX = Regex("^\\s*प्रो\\s*[.:॰][\\s:.-]*")
+    private val EMAIL_GAPS = Regex("\\s*([@_])\\s*")
     private val NAME = Regex("^[\\p{L}\\p{M} .'-]+$")
 
     private fun digits(s: String) = s.filter { it.isDigit() }
@@ -37,6 +46,13 @@ object CardParser {
     /** Converts Hindi numerals to 0-9. */
     private fun westernDigits(s: String) =
         s.map { if (it in '०'..'९') ('0' + (it - '०')) else it }.joinToString("")
+
+    private fun email(line: String): String? {
+        val joined = EMAIL_GAPS.replace(line, "$1")
+        val found = EMAIL.find(joined) ?: return null
+        // An address starting with a symbol has probably lost its first part.
+        return found.value.takeIf { it.first().isLetterOrDigit() }
+    }
 
     private fun phone(lines: List<CardLine>): String {
         var best = ""
@@ -48,7 +64,7 @@ object CardParser {
             for (part in text.split('/', ',', '|', ';')) {
                 for (m in PHONE.findAll(part)) {
                     val d = digits(m.value)
-                    if (d.length !in 10..13) continue
+                    if (d.length !in 10..13 || d.takeLast(10).toSet().size == 1) continue
                     val last = d.takeLast(10)
                     val prefix = d.dropLast(10)
                     var score = 0
@@ -63,11 +79,16 @@ object CardParser {
 
     fun parse(input: List<CardLine>): Map<String, String> {
         val lines = input.map { CardLine(it.text.trim(), it.height) }.filter { it.text.isNotEmpty() }
-        val email = lines.firstNotNullOfOrNull { EMAIL.find(it.text)?.value } ?: ""
-        val text = lines.filter { !it.text.contains('@') && !WEBSITE.containsMatchIn(it.text) }
+        val email = lines.firstNotNullOfOrNull { email(it.text) } ?: ""
+        val text = lines.filter {
+            !it.text.contains('@') && !WEBSITE.containsMatchIn(it.text) && !DESCRIPTION.containsMatchIn(it.text)
+        }
 
-        val company = text.filter { COMPANY.containsMatchIn(it.text) && !DESIGNATION.containsMatchIn(it.text) }
-            .maxByOrNull { it.height }
+        val company = text.filter {
+            COMPANY.containsMatchIn(it.text) && !DESIGNATION.containsMatchIn(it.text) &&
+                // Long lines and lines with long numbers are usually descriptions or addresses.
+                it.text.split(' ').size <= 6 && digits(it.text).length < 3
+        }.maxByOrNull { it.height }
         val designation = text.firstOrNull { it !== company && DESIGNATION.containsMatchIn(it.text) }
 
         val names = text.filter {
@@ -78,10 +99,15 @@ object CardParser {
         }
         // A name is usually printed just above the job title; otherwise take the largest lettering.
         val above = designation?.let { d -> lines.getOrNull(lines.indexOfFirst { it === d } - 1) }
-        val name = names.firstOrNull { it === above } ?: names.maxByOrNull { it.height }
+        val marked = text.firstOrNull { PROPRIETOR_PREFIX.containsMatchIn(it.text) }
+        // Without other clues, guess a Hindi name only if the card has a job title: slogans look like names.
+        val guess = names.filter { n -> designation != null || n.text.none { it in '\u0900'..'\u097F' } }
+            .maxByOrNull { it.height }
+        val name = marked?.let { PROPRIETOR_PREFIX.replace(it.text, "") }
+            ?: (names.firstOrNull { it === above } ?: guess)?.text
 
         return mapOf(
-            "name" to (name?.text ?: ""),
+            "name" to (name ?: ""),
             "company" to (company?.text ?: ""),
             "designation" to (designation?.text ?: ""),
             "phone" to phone(lines),
