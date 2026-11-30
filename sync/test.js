@@ -15,6 +15,12 @@ const ctx = { console,
   LockService: { getScriptLock: () => ({ tryLock: () => !locked, releaseLock() {} }) },
   SpreadsheetApp: { flush() {}, getActiveSpreadsheet: () => ({ getSheetByName: () => sheet }) },
   ContentService: { MimeType: {}, createTextOutput: t => ({ setMimeType: () => JSON.parse(t) }) } };
+const aiCalls = []; let aiStatus = 200, aiContent = JSON.stringify({ name: ' Test ', phone: '9876543210', extra: 'x' });
+const props = { SYNC_KEY: 'k123' };
+ctx.PropertiesService = { getScriptProperties: () => ({ getProperty: n => props[n] || null }) };
+ctx.UrlFetchApp = { fetch: (url, o) => { aiCalls.push({ url, o }); return {
+  getResponseCode: () => aiStatus,
+  getContentText: () => JSON.stringify({ choices: [{ message: { content: aiContent } }] }) }; } };
 vm.createContext(ctx); vm.runInContext(fs.readFileSync('Code.gs', 'utf8'), ctx);
 const post = (leads, key = 'k123') => ctx.doPost({ postData: { contents: JSON.stringify({ key, leads }) } });
 const lead = o => Object.assign({ id: crypto.randomUUID(), updated_at: '2026-12-15T10:00:00+0530', name: 'A', phone: '+91 98765 43210' }, o);
@@ -32,4 +38,21 @@ post([a]); assert.strictEqual(grid[1][5], 'New');        // older copy ignored
 assert.strictEqual(post([{ id: 'x' }]).rejected.length, 1);
 for (let i = 0; i < 100; i++) post(Array.from({ length: 50 }, (_, j) => lead({ phone: String(7000000000 + i * 50 + j) })));
 assert.strictEqual(grid.length, 5003);
+const scan = (image, key = 'k123') => ctx.doPost({ postData: { contents: JSON.stringify({ key, action: 'scan', image }) } });
+assert.strictEqual(scan('QUJD', 'wrong').error, 'unauthorised');
+assert.strictEqual(scan('QUJD').error, 'ai_not_configured');
+assert.strictEqual(aiCalls.length, 0);
+props.OPENROUTER_API_KEY = 'secret-test';
+assert.strictEqual(scan('not base64!').error, 'bad_image');
+assert.strictEqual(scan('A'.repeat(2000001)).error, 'bad_image');
+locked = true;                                           // a busy sheet must not block scanning
+const ok = scan('QUJD'); locked = false;
+assert.strictEqual(ok.card.name, 'Test'); assert.strictEqual(ok.card.email, ''); assert(!('extra' in ok.card));
+const sent = JSON.parse(aiCalls[0].o.payload);
+assert.strictEqual(sent.provider.data_collection, 'deny');
+assert.strictEqual(sent.messages[0].content[1].image_url.url, 'data:image/jpeg;base64,QUJD');
+assert(!JSON.stringify(ok).includes('secret-test'));
+aiContent = '```json\n{"name":"Fenced"}\n```'; assert.strictEqual(scan('QUJD').card.name, 'Fenced');
+aiContent = 'sorry'; assert.strictEqual(scan('QUJD').error, 'ai_bad_reply');
+aiStatus = 402; assert.strictEqual(scan('QUJD').error, 'ai_http_402');
 console.log('All script checks passed');

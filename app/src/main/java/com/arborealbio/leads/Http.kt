@@ -9,10 +9,10 @@ object Http {
     fun validSyncUrl(url: String): Boolean =
         url.startsWith("https://script.google.com/") && url.endsWith("/exec")
 
-    private fun open(url: String): HttpURLConnection =
+    private fun open(url: String, connectMs: Int, readMs: Int): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20000
-            readTimeout = 60000
+            connectTimeout = connectMs
+            readTimeout = readMs
             instanceFollowRedirects = false
             useCaches = false
         }
@@ -23,8 +23,8 @@ object Http {
     }
 
     /** Apps Script answers a POST with a redirect; the reply is then fetched with a GET. */
-    fun postJson(url: String, json: String): String {
-        val c = open(url)
+    fun postJson(url: String, json: String, connectMs: Int = 20000, readMs: Int = 60000): String {
+        val c = open(url, connectMs, readMs)
         try {
             c.requestMethod = "POST"
             c.doOutput = true
@@ -36,7 +36,7 @@ object Http {
             if (code != 302 && code != 303) return body(c)
             val next = URL(URL(url), c.getHeaderField("Location") ?: throw IOException("Missing redirect")).toString()
             if (url.startsWith("https:") && !next.startsWith("https:")) throw IOException("Unsafe redirect")
-            val g = open(next)
+            val g = open(next, connectMs, readMs)
             try { return body(g) } finally { g.disconnect() }
         } finally {
             c.disconnect()

@@ -8,3 +8,8 @@ temporary key, so a later test build may not install over it. A permanent signin
 is needed before real use. Never commit keystores or the sync key.
 
 Card photos stay on the phone: they are not synced or included in the CSV.
+
+## Online AI scanning
+Phone -> Google Apps Script (`action: scan`) -> OpenRouter. The OpenRouter key is a Script Property, never in the app.
+Offline OCR runs alongside and is used if there is no network, the AI fails, takes over 12 s, or staff skip it.
+Card photos sent in this mode leave the phone; provider routing is limited to `data_collection: deny`.

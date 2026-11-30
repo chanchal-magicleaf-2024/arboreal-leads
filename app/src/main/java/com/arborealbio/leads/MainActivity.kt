@@ -29,6 +29,9 @@ import java.util.UUID
 private const val EXPORT_REQUEST = 1
 private const val RETRY_MS = 60000L
 private const val CAMERA_REQUEST = 2
+private const val AI_LIMIT_MS = 12000
+private const val MODE_ONLINE = "Online AI (offline backup)"
+private const val MODE_OFFLINE = "Offline only"
 private const val DEFAULT_PRODUCTS = "Product A, Product B, Product C, Other"
 private const val CONSENT = "I agree that Arboreal may contact me about its products by phone, WhatsApp or email."
 private val VISITOR_TYPES = listOf("Brand", "Manufacturer", "Distributor", "Supplier", "Other")
@@ -64,6 +67,17 @@ class MainActivity : Activity() {
     // Card scanning. The new lead's ID is chosen early so its photo can carry the same name.
     private var scanning = false
     private var cardText = ""
+    private var scanNote = ""
+    private var scanLabel: TextView? = null
+    private var skipButton: Button? = null
+    private var online: OnlineScan? = null
+
+    /** One online scan that is waiting for the AI, the offline reader, or the time limit. */
+    private class OnlineScan(val id: String) {
+        val chooser = ScanChooser()
+        val started = System.currentTimeMillis()
+        var timeout: Runnable? = null
+    }
     private val autoFilled = HashMap<String, String>()
     private val cardDir by lazy { File(filesDir, "cards").apply { mkdirs() } }
     private val captureFile by lazy { File(cardDir, "capture.jpg") }
@@ -191,7 +205,7 @@ class MainActivity : Activity() {
         p.label("Product interest options (separate with commas)")
         val products = p.field("Products", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
         products.setText(prefs.getString("products", DEFAULT_PRODUCTS))
-        p.label("Google Sheets sync link (ends in /exec). Leave blank to work without sync.")
+        p.label("Google script link (ends in /exec), used for Sheets sync and Online AI. Leave blank to work offline.")
         val url = p.field("https://script.google.com/...", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         url.setText(prefs.getString("sync_url", ""))
         p.label("Sync key")
@@ -235,8 +249,19 @@ class MainActivity : Activity() {
         val p = page()
         p.requestFocus()
 
+        scanLabel = null
+        skipButton = null
         if (lead == null) {
+            p.label("Card scan mode", 16f)
+            val offlineOnly = prefs.getString("scan_mode", "online") == "offline"
+            val modes = p.radios(listOf(MODE_ONLINE, MODE_OFFLINE), if (offlineOnly) MODE_OFFLINE else MODE_ONLINE)
+            modes.setOnCheckedChangeListener { g, _ ->
+                prefs.edit().putString("scan_mode", if (picked(g) == MODE_OFFLINE) "offline" else "online").commit()
+            }
             p.button("SCAN CARD") { openCamera() }
+            skipButton = p.button("USE OFFLINE RESULT NOW") { skipOnline() }
+            skipButton?.visibility = if (online != null) View.VISIBLE else View.GONE
+            scanLabel = p.label(scanNote, 16f)
             p.button("READ HINDI (same photo)") { readCard(newLeadId(), true) }
             p.button("SHOW PHOTO AND CARD TEXT") { showCard(newLeadId()) }
             p.button("SAVED LEADS / EXPORT") { keepDraftAndShowList() }
@@ -278,6 +303,8 @@ class MainActivity : Activity() {
             p.button("CLEAR FORM") {
                 AlertDialog.Builder(this).setMessage("Clear this unsaved lead?")
                     .setPositiveButton("Clear") { _, _ ->
+                        cancelOnline()
+                        scanNote = ""
                         photoOf(newLeadId()).delete()
                         prefs.edit().remove("draft").remove("new_id").commit()
                         autoFilled.clear(); cardText = ""
@@ -357,7 +384,7 @@ class MainActivity : Activity() {
         toast("Saved on this phone")
         if (old == null) {
             prefs.edit().remove("draft").remove("new_id").commit()
-            autoFilled.clear(); cardText = ""
+            autoFilled.clear(); cardText = ""; scanNote = ""
             showForm(null)
         } else showList()
         syncNow(false)
@@ -466,7 +493,7 @@ class MainActivity : Activity() {
                 if (error != null) toast("Photo problem: $error. Type the details.")
                 else {
                     clearAutoFilled()
-                    readCard(id, false)
+                    scanPhoto(id)
                 }
             }
         }
@@ -483,7 +510,37 @@ class MainActivity : Activity() {
         cardText = ""
     }
 
-    private fun readCard(id: String, hindi: Boolean) {
+    private fun formIsFor(id: String) = screen == "form" && editingId == null && id == newLeadId()
+
+    private fun note(text: String) {
+        scanNote = text
+        scanLabel?.text = text
+    }
+
+    /** Fills empty boxes only, so anything staff typed is kept. */
+    private fun fill(values: Map<String, String>): Int {
+        var filled = 0
+        for ((key, value) in values) {
+            val box = inputs[key] ?: continue
+            if (value.isNotEmpty() && box.text.isBlank()) {
+                box.setText(value); autoFilled[key] = box.text.toString(); filled++
+            }
+        }
+        saveDraft()
+        return filled
+    }
+
+    private fun showOffline(lines: List<CardLine>, reason: String) {
+        cardText = lines.joinToString("\n") { it.text }
+        val filled = fill(CardParser.parse(lines))
+        val result = if (lines.isEmpty()) "No text found. Retake the photo or type the details."
+        else "Filled $filled fields. CHECK every detail before saving."
+        note("OFFLINE result$reason. $result")
+        toast(scanNote)
+    }
+
+    /** The offline reader. Also used for the Hindi button. */
+    private fun readCard(id: String, hindi: Boolean, reason: String = "") {
         if (scanning) { toast("Still reading the card"); return }
         if (!photoOf(id).exists()) { toast("Scan a card first"); return }
         scanning = true
@@ -491,22 +548,108 @@ class MainActivity : Activity() {
         CardReader.read(photoOf(id), hindi, { lines ->
             scanning = false
             // Ignore a late result if staff have moved on to another lead or screen.
-            if (isDestroyed || screen != "form" || editingId != null || id != newLeadId()) return@read
-            cardText = lines.joinToString("\n") { it.text }
-            var filled = 0
-            for ((key, value) in CardParser.parse(lines)) {
-                val box = inputs[key] ?: continue
-                if (value.isNotEmpty() && box.text.isBlank()) {
-                    box.setText(value); autoFilled[key] = box.text.toString(); filled++
-                }
-            }
-            saveDraft()
-            if (lines.isEmpty()) toast("No text found. Retake the photo or type the details.")
-            else toast("Filled $filled fields. CHECK every detail before saving.")
+            if (isDestroyed || !formIsFor(id)) return@read
+            showOffline(lines, reason)
         }, { e ->
             scanning = false
-            if (!isDestroyed) toast("Could not read the card: ${e.message}. Type the details.")
+            if (!isDestroyed) note("Could not read the card: ${e.message}. Type the details.")
         })
+    }
+
+    private fun hasNetwork(): Boolean {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        @Suppress("DEPRECATION")
+        return manager.activeNetworkInfo?.isConnected == true
+    }
+
+    /** Chooses online AI or offline reading for a new photo. */
+    private fun scanPhoto(id: String) {
+        if (!formIsFor(id)) return
+        val url = prefs.getString("sync_url", "") ?: ""
+        val key = prefs.getString("sync_key", "") ?: ""
+        when {
+            prefs.getString("scan_mode", "online") == "offline" -> readCard(id, false)
+            url.isEmpty() || key.isEmpty() -> readCard(id, false, " (add the link and key in CHANGE SETUP for AI)")
+            !hasNetwork() -> readCard(id, false, " (no internet)")
+            else -> startOnline(id, url, key)
+        }
+    }
+
+    private fun startOnline(id: String, url: String, key: String) {
+        val scan = OnlineScan(id)
+        online = scan
+        scanning = true
+        skipButton?.visibility = View.VISIBLE
+        note("Reading with Online AI... (up to ${AI_LIMIT_MS / 1000} seconds)")
+        val timeout = Runnable { settle(scan, scan.chooser.timeUp()) }
+        scan.timeout = timeout
+        handler.postDelayed(timeout, AI_LIMIT_MS.toLong())
+        // The offline reader runs at the same time, so the backup is ready without extra waiting.
+        CardReader.read(photoOf(id), false,
+            { lines -> settle(scan, scan.chooser.offline(lines)) },
+            { _ -> settle(scan, scan.chooser.offline(emptyList())) })
+        val photo = photoOf(id)
+        thread {
+            var card: Map<String, String>? = null
+            var problem = ""
+            try {
+                card = AiReader.read(photo, url, key, AI_LIMIT_MS)
+            } catch (e: AiException) {
+                problem = e.message ?: "AI failed"
+            } catch (e: java.io.IOException) {
+                val detail = e.message ?: ""
+                problem = if (detail.startsWith("Server returned")) "Google script problem: $detail"
+                else "network failed or too weak"
+            } catch (e: Exception) {
+                problem = "AI failed"
+            } catch (e: OutOfMemoryError) {
+                problem = "not enough memory"
+            }
+            handler.post {
+                val result = card
+                settle(scan, if (result != null) scan.chooser.ai(result) else scan.chooser.aiFailed(problem))
+            }
+        }
+    }
+
+    private fun skipOnline() {
+        val scan = online ?: return
+        note("Switching to the offline result...")
+        settle(scan, scan.chooser.skip())
+    }
+
+    private fun cancelOnline() {
+        val scan = online ?: return
+        scan.timeout?.let { handler.removeCallbacks(it) }
+        online = null
+        scanning = false
+    }
+
+    /** Applies the chosen result once. Late replies are ignored. */
+    private fun settle(scan: OnlineScan, choice: ScanChoice?) {
+        if (choice == null || online !== scan || isDestroyed) return
+        cancelOnline()
+        skipButton?.visibility = View.GONE
+        if (!formIsFor(scan.id)) { note("The scan was interrupted. Tap SCAN CARD again."); return }
+        when (choice) {
+            is ScanChoice.UseAi -> {
+                cardText = choice.offline.joinToString("\n") { it.text }
+                val card = HashMap(choice.card)
+                val others = card.remove("other_phones") ?: ""
+                if (others.isNotEmpty()) card["remarks"] = "Other phone(s): $others"
+                val filled = fill(card)
+                val doubts = ScanCheck.doubts(choice.card, choice.offline)
+                val seconds = (System.currentTimeMillis() - scan.started) / 1000
+                var text = "ONLINE AI result in ${seconds}s. Filled $filled fields. CHECK every detail before saving."
+                if (doubts.isNotEmpty()) {
+                    text += "\n⚠ Compare ${doubts.joinToString(" and ")} with the card carefully: " +
+                        "the offline reader did not confirm it."
+                }
+                note(text)
+                toast(text)
+            }
+            is ScanChoice.UseOffline -> showOffline(choice.lines, " (${choice.reason})")
+        }
     }
 
     private fun showCard(id: String) {
