@@ -55,4 +55,18 @@ assert(!JSON.stringify(ok).includes('secret-test'));
 aiContent = '```json\n{"name":"Fenced"}\n```'; assert.strictEqual(scan('QUJD').card.name, 'Fenced');
 aiContent = 'sorry'; assert.strictEqual(scan('QUJD').error, 'ai_bad_reply');
 aiStatus = 402; assert.strictEqual(scan('QUJD').error, 'ai_http_402');
+aiStatus = 200; props.NVIDIA_API_KEY = 'nv-test'; aiCalls.length = 0;
+aiContent = 'Here is the result: {"name":"Nv Person","email":"n@x.example"} Done.';
+const nv = scan('QUJD');
+assert.strictEqual(nv.service, 'NVIDIA'); assert.strictEqual(nv.card.name, 'Nv Person');
+assert.strictEqual(aiCalls.length, 1);                   // NVIDIA is primary; OpenRouter is not called
+assert(aiCalls[0].url.startsWith('https://integrate.api.nvidia.com/'));
+const nvSent = JSON.parse(aiCalls[0].o.payload);
+assert.strictEqual(nvSent.model, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+assert.strictEqual(aiCalls[0].o.headers.Authorization, 'Bearer nv-test');
+assert(!('provider' in nvSent)); assert(!JSON.stringify(nv).includes('nv-test'));
+aiContent = '{}'; assert.strictEqual(scan('QUJD').error, 'ai_bad_reply');
+aiStatus = 429; assert.strictEqual(scan('QUJD').error, 'ai_http_429');
+ctx.UrlFetchApp.fetch = () => { throw new Error('network'); };
+assert.strictEqual(scan('QUJD').error, 'ai_failed');
 console.log('All script checks passed');

@@ -2,8 +2,11 @@
  * Arboreal event leads: receives batches from the phones and writes them to a Google Sheet.
  * Setup: paste into the Sheet's Apps Script editor, add the Script Property SYNC_KEY
  * (a long random text), then deploy as a Web app.
- * For Online AI card scanning also add OPENROUTER_API_KEY (and optionally OPENROUTER_MODEL),
- * then run testAI once to grant permission and check the key.
+ * For Online AI card scanning add NVIDIA_API_KEY (and optionally NVIDIA_MODEL); NVIDIA is used first.
+ * Without it, OPENROUTER_API_KEY (and optionally OPENROUTER_MODEL) is used.
+ * Then run testAI once to grant permission and check the key.
+ * IMPORTANT: NVIDIA's free API Trial Terms allow testing and evaluation only, not production,
+ * and say not to upload personal information. Test with made-up cards.
  */
 const SHEET_NAME = 'Leads';
 const MAX_BATCH = 50;
@@ -52,40 +55,57 @@ const CARD_PROMPT = 'The photo shows a business card, usually in English and som
   'not a list of products or services. phone: one number, the person\'s mobile if shown. ' +
   'other_phones: any other phone numbers on the card, separated by commas. Write phone digits as 0-9.';
 
+const NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+
 function aiRequest(content) {
   const props = PropertiesService.getScriptProperties();
-  const key = props.getProperty('OPENROUTER_API_KEY');
+  const nvidiaKey = props.getProperty('NVIDIA_API_KEY');
+  const key = nvidiaKey || props.getProperty('OPENROUTER_API_KEY');
   if (!key) return { ok: false, error: 'ai_not_configured' };
-  const properties = {};
-  CARD_FIELDS.forEach(f => { properties[f] = { type: 'string' }; });
-  const response = UrlFetchApp.fetch('https://openrouter.ai/api/v1/chat/completions', {
+  const request = { messages: [{ role: 'user', content: content }], max_tokens: 1024, temperature: 0 };
+  let url, service;
+  if (nvidiaKey) {
+    service = 'NVIDIA';
+    url = 'https://integrate.api.nvidia.com/v1/chat/completions';
+    request.model = props.getProperty('NVIDIA_MODEL') || NVIDIA_DEFAULT_MODEL;
+    request.reasoning_effort = 'none'; // answer directly, which is faster
+    request.messages[0].content = content.concat([{ type: 'text', text:
+      'Reply with only one JSON object with these string keys: ' + CARD_FIELDS.join(', ') + '.' }]);
+  } else {
+    service = 'OpenRouter';
+    url = 'https://openrouter.ai/api/v1/chat/completions';
+    request.model = props.getProperty('OPENROUTER_MODEL') || DEFAULT_MODEL;
+    request.max_tokens = 2000;
+    delete request.temperature;
+    const properties = {};
+    CARD_FIELDS.forEach(f => { properties[f] = { type: 'string' }; });
+    request.response_format = { type: 'json_schema', json_schema: { name: 'business_card', strict: true,
+      schema: { type: 'object', properties: properties, required: CARD_FIELDS, additionalProperties: false } } };
+    // Only providers that do not collect the data, and that honour the output format.
+    request.provider = { data_collection: 'deny', require_parameters: true };
+  }
+  const response = UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + key },
     muteHttpExceptions: true,
-    payload: JSON.stringify({
-      model: props.getProperty('OPENROUTER_MODEL') || DEFAULT_MODEL,
-      messages: [{ role: 'user', content: content }],
-      max_tokens: 2000,
-      response_format: { type: 'json_schema', json_schema: { name: 'business_card', strict: true,
-        schema: { type: 'object', properties: properties, required: CARD_FIELDS, additionalProperties: false } } },
-      // Only providers that do not collect the data, and that honour the output format.
-      provider: { data_collection: 'deny', require_parameters: true }
-    })
+    payload: JSON.stringify(request)
   });
   const status = response.getResponseCode();
   if (status !== 200) {
-    console.error('OpenRouter ' + status + ': ' + response.getContentText().slice(0, 500));
+    console.error(service + ' ' + status + ': ' + response.getContentText().slice(0, 500));
     return { ok: false, error: 'ai_http_' + status };
   }
   try {
-    const text = JSON.parse(response.getContentText()).choices[0].message.content;
-    const parsed = JSON.parse(String(text).replace(/^\s*```(json)?|```\s*$/g, ''));
+    const text = String(JSON.parse(response.getContentText()).choices[0].message.content);
+    // Take the JSON object even if the model adds words or code fences around it.
+    const parsed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+    if (!CARD_FIELDS.some(f => typeof parsed[f] === 'string')) throw new Error('no card fields');
     const card = {};
     CARD_FIELDS.forEach(f => { card[f] = typeof parsed[f] === 'string' ? parsed[f].trim().slice(0, 300) : ''; });
-    return { ok: true, card: card };
+    return { ok: true, service: service, card: card };
   } catch (err) {
-    console.error('Unreadable AI reply');
+    console.error('Unreadable AI reply from ' + service);
     return { ok: false, error: 'ai_bad_reply' };
   }
 }
